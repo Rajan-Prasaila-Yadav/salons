@@ -871,14 +871,86 @@ export async function logActivity(
   }
 }
 
-/* ---------- ADMIN QUERIES ---------- */
+/* ---------- ADMIN QUERIES (Supabase HTTPS first for Vercel IPv4 compatibility) ---------- */
 
 export async function listAdminBookings(filters?: {
   search?: string;
   status?: string;
   mode?: string;
 }): Promise<Booking[]> {
-  if (await canUsePostgres()) {
+  let bookings: Booking[] = [];
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    try {
+      const [{ data: bRows }, { data: cRows }, { data: sRows }, { data: iRows }] =
+        await Promise.all([
+          sb.from("bookings").select("*").order("created_at", { ascending: false }),
+          sb.from("customers").select("id, full_name, mobile_number, email"),
+          sb.from("salons").select("id, name, area"),
+          sb.from("booking_items").select("*").order("created_at", { ascending: true }),
+        ]);
+
+      const cMap = new Map((cRows || []).map((c) => [String(c.id), c]));
+      const sMap = new Map((sRows || []).map((s) => [String(s.id), s]));
+      const byBooking = new Map<string, BookingItem[]>();
+      for (const r of iRows || []) {
+        const list = byBooking.get(String(r.booking_id)) || [];
+        list.push({
+          id: String(r.id),
+          booking_id: String(r.booking_id),
+          salon_service_id: r.salon_service_id ? String(r.salon_service_id) : null,
+          service_id: r.service_id ? String(r.service_id) : null,
+          service_name: String(r.service_name),
+          unit_price_npr: Number(r.unit_price_npr),
+          duration_minutes: Number(r.duration_minutes),
+          quantity: Number(r.quantity),
+        });
+        byBooking.set(String(r.booking_id), list);
+      }
+
+      bookings = (bRows || []).map((r) => {
+        const c = cMap.get(String(r.customer_id));
+        const s = sMap.get(String(r.salon_id));
+        return {
+          id: String(r.id),
+          reference_code: String(r.reference_code),
+          customer_id: String(r.customer_id),
+          customer_name: c ? String(c.full_name) : "",
+          customer_mobile: c ? String(c.mobile_number) : "",
+          customer_email: c ? String(c.email) : "",
+          salon_id: String(r.salon_id),
+          salon_name: s ? String(s.name) : "",
+          salon_area: s ? String(s.area) : "",
+          service_mode: r.service_mode,
+          preferred_date: String(r.preferred_date).slice(0, 10),
+          preferred_time: String(r.preferred_time),
+          customer_count: Number(r.customer_count),
+          district: String(r.district),
+          municipality: String(r.municipality),
+          ward_number: String(r.ward_number),
+          area_tole: String(r.area_tole),
+          complete_address: String(r.complete_address),
+          nearby_landmark: r.nearby_landmark ? String(r.nearby_landmark) : null,
+          alternative_phone: r.alternative_phone ? String(r.alternative_phone) : null,
+          special_instructions: r.special_instructions ? String(r.special_instructions) : null,
+          service_subtotal_npr: Number(r.service_subtotal_npr),
+          travel_fee_npr: Number(r.travel_fee_npr),
+          total_price_npr: Number(r.total_price_npr),
+          payment_method: "cash_after_service",
+          payment_status: r.payment_status as PaymentStatus,
+          status: r.status as BookingStatus,
+          admin_notes: r.admin_notes ? String(r.admin_notes) : null,
+          is_demo: Boolean(r.is_demo),
+          items: byBooking.get(String(r.id)) || [],
+          created_at: String(r.created_at),
+          updated_at: String(r.updated_at),
+        };
+      });
+    } catch {
+      bookings = [];
+    }
+  } else if (await canUsePostgres()) {
     const res = await query(`
       SELECT b.*,
         c.full_name AS customer_name, c.mobile_number AS customer_mobile, c.email AS customer_email,
@@ -905,7 +977,7 @@ export async function listAdminBookings(filters?: {
       byBooking.set(r.booking_id, list);
     }
 
-    let bookings: Booking[] = res.rows.map((r) => ({
+    bookings = res.rows.map((r) => ({
       id: r.id,
       reference_code: r.reference_code,
       customer_id: r.customer_id,
@@ -939,27 +1011,25 @@ export async function listAdminBookings(filters?: {
       created_at: String(r.created_at),
       updated_at: String(r.updated_at),
     }));
-
-    if (filters?.status && filters.status !== "all") {
-      bookings = bookings.filter((b) => b.status === filters.status);
-    }
-    if (filters?.mode && filters.mode !== "all") {
-      bookings = bookings.filter((b) => b.service_mode === filters.mode);
-    }
-    if (filters?.search?.trim()) {
-      const q = filters.search.trim().toLowerCase();
-      bookings = bookings.filter(
-        (b) =>
-          b.reference_code.toLowerCase().includes(q) ||
-          (b.customer_name || "").toLowerCase().includes(q) ||
-          (b.customer_mobile || "").includes(q) ||
-          (b.salon_name || "").toLowerCase().includes(q)
-      );
-    }
-    return bookings;
   }
 
-  return [];
+  if (filters?.status && filters.status !== "all") {
+    bookings = bookings.filter((b) => b.status === filters.status);
+  }
+  if (filters?.mode && filters.mode !== "all") {
+    bookings = bookings.filter((b) => b.service_mode === filters.mode);
+  }
+  if (filters?.search?.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    bookings = bookings.filter(
+      (b) =>
+        b.reference_code.toLowerCase().includes(q) ||
+        (b.customer_name || "").toLowerCase().includes(q) ||
+        (b.customer_mobile || "").includes(q) ||
+        (b.salon_name || "").toLowerCase().includes(q)
+    );
+  }
+  return bookings;
 }
 
 export async function updateAdminBooking(
@@ -1017,12 +1087,28 @@ export async function updateAdminBooking(
 
 export async function getOverviewMetrics(): Promise<OverviewMetrics> {
   const today = getKathmanduToday();
-  const mode = await getStorageMode();
   const bookings = await listAdminBookings();
-  const salonsRes = await query(
-    `SELECT COUNT(*)::int AS cnt FROM salons WHERE is_active = TRUE`
-  );
-  const customersRes = await query(`SELECT COUNT(*)::int AS cnt FROM customers`);
+  let activeSalons = 0;
+  let totalCustomers = 0;
+  let mode: StorageMode = "postgres";
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const [sRes, cRes] = await Promise.all([
+      sb.from("salons").select("id", { count: "exact", head: true }).eq("is_active", true),
+      sb.from("customers").select("id", { count: "exact", head: true }),
+    ]);
+    activeSalons = sRes.count ?? 0;
+    totalCustomers = cRes.count ?? 0;
+  } else {
+    mode = await getStorageMode();
+    const salonsRes = await query(
+      `SELECT COUNT(*)::int AS cnt FROM salons WHERE is_active = TRUE`
+    );
+    const customersRes = await query(`SELECT COUNT(*)::int AS cnt FROM customers`);
+    activeSalons = Number(salonsRes.rows[0]?.cnt ?? 0);
+    totalCustomers = Number(customersRes.rows[0]?.cnt ?? 0);
+  }
 
   const pending = bookings.filter((b) => b.status === "pending").length;
   const confirmed = bookings.filter((b) => b.status === "confirmed").length;
@@ -1055,8 +1141,8 @@ export async function getOverviewMetrics(): Promise<OverviewMetrics> {
     todays_appointments: todays,
     completed_bookings: completed.length,
     cancelled_bookings: cancelled,
-    active_salons: Number(salonsRes.rows[0]?.cnt ?? 0),
-    total_customers: Number(customersRes.rows[0]?.cnt ?? 0),
+    active_salons: activeSalons,
+    total_customers: totalCustomers,
     completed_booking_value_npr: completedValue,
     recent_bookings: bookings.slice(0, 8),
     upcoming_appointments: upcoming,
@@ -1065,6 +1151,41 @@ export async function getOverviewMetrics(): Promise<OverviewMetrics> {
 }
 
 export async function listAdminSalons(): Promise<Salon[]> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const [{ data: sRows }, { data: ssRows }] = await Promise.all([
+      sb.from("salons").select("*").order("sort_order", { ascending: true }),
+      sb.from("salon_services").select("salon_id, price_npr").eq("is_active", true),
+    ]);
+    return (sRows || []).map((r) => {
+      const prices = (ssRows || [])
+        .filter((ss) => ss.salon_id === r.id)
+        .map((ss) => Number(ss.price_npr));
+      return {
+        id: String(r.id),
+        slug: String(r.slug),
+        name: String(r.name),
+        area: String(r.area),
+        address: String(r.address),
+        description: String(r.description || ""),
+        image_url: String(r.image_url || "/images/salon-clippers.jpg"),
+        opening_hours: r.opening_hours ? String(r.opening_hours) : null,
+        working_hours_verified: Boolean(r.working_hours_verified),
+        source_url: r.source_url ? String(r.source_url) : null,
+        is_demo: Boolean(r.is_demo),
+        demo_note: r.demo_note ? String(r.demo_note) : null,
+        supports_salon_visit: Boolean(r.supports_salon_visit),
+        supports_home_service: Boolean(r.supports_home_service),
+        is_active: Boolean(r.is_active),
+        is_featured: Boolean(r.is_featured),
+        sort_order: Number(r.sort_order ?? 0),
+        starting_price_npr: prices.length ? Math.min(...prices) : null,
+        services_count: prices.length,
+        created_at: String(r.created_at),
+      };
+    });
+  }
+
   const res = await query(`
     SELECT s.*,
       COUNT(ss.id) FILTER (WHERE ss.is_active = TRUE)::int AS services_count,
@@ -1142,6 +1263,27 @@ export async function listAdminServices(): Promise<{
   services: Service[];
   salon_services: SalonService[];
 }> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const [{ data: svRows }, { data: ssRows }, { data: sRows }] = await Promise.all([
+      sb.from("services").select("*").order("sort_order", { ascending: true }),
+      sb.from("salon_services").select("*"),
+      sb.from("salons").select("id, name"),
+    ]);
+    const svMap = new Map((svRows || []).map((sv) => [String(sv.id), sv]));
+    const sMap = new Map((sRows || []).map((s) => [String(s.id), s]));
+    return {
+      services: (svRows || []) as Service[],
+      salon_services: (ssRows || []).map((r) => ({
+        ...r,
+        service_name: svMap.get(String(r.service_id))?.name ?? "",
+        salon_name: sMap.get(String(r.salon_id))?.name ?? "",
+        price_npr: Number(r.price_npr),
+        duration_minutes: Number(r.duration_minutes),
+      })) as SalonService[],
+    };
+  }
+
   const svRes = await query(`SELECT * FROM services ORDER BY sort_order ASC, name ASC`);
   const ssRes = await query(`
     SELECT ss.*, sv.name AS service_name, s.name AS salon_name
@@ -1163,6 +1305,35 @@ export async function listAdminServices(): Promise<{
 export async function listAdminCustomers(): Promise<
   Array<Customer & { bookings: Booking[] }>
 > {
+  const allBookings = await listAdminBookings();
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data: cRows } = await sb
+      .from("customers")
+      .select("*")
+      .order("created_at", { ascending: false });
+    return (cRows || []).map((r) => {
+      const custBookings = allBookings.filter((b) => b.customer_id === String(r.id));
+      const dates = custBookings.map((b) => b.preferred_date).sort();
+      return {
+        id: String(r.id),
+        full_name: String(r.full_name),
+        mobile_number: String(r.mobile_number),
+        email: String(r.email),
+        district: String(r.district),
+        municipality: String(r.municipality),
+        ward_number: String(r.ward_number),
+        area_tole: String(r.area_tole),
+        complete_address: String(r.complete_address),
+        alternative_phone: r.alternative_phone ? String(r.alternative_phone) : null,
+        booking_count: custBookings.length,
+        last_booking_date: dates.length ? dates[dates.length - 1] : null,
+        created_at: String(r.created_at),
+        bookings: custBookings,
+      };
+    });
+  }
+
   const cRes = await query(`
     SELECT c.*,
       COUNT(b.id)::int AS booking_count,
@@ -1172,7 +1343,6 @@ export async function listAdminCustomers(): Promise<
     GROUP BY c.id
     ORDER BY c.created_at DESC
   `);
-  const allBookings = await listAdminBookings();
   return cRes.rows.map((r) => ({
     id: r.id,
     full_name: r.full_name,

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/auth";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { query } from "@/lib/db/pg";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +10,27 @@ export async function GET() {
   if (errorResponse) return errorResponse;
 
   try {
+    const sb = getSupabaseAdminClient();
+    if (sb) {
+      const { data, error } = await sb
+        .from("visitor_logs")
+        .select("id, path, ip_address, device_type, device_name, browser, os, city, country, referrer, created_at")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (!error && data) {
+        return NextResponse.json({
+          logs: data,
+          stats: {
+            total_visits: data.length,
+            unique_ips: new Set(data.map((d) => d.ip_address)).size,
+            mobile_visits: data.filter((d) => d.device_type === "Mobile").length,
+            tablet_visits: data.filter((d) => d.device_type === "Tablet").length,
+            desktop_visits: data.filter((d) => d.device_type === "Desktop").length,
+          },
+        });
+      }
+    }
+
     const [logsRes, statsRes] = await Promise.all([
       query(
         `SELECT id, path, ip_address, device_type, device_name, browser, os, city, country, referrer, created_at

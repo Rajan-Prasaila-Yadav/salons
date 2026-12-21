@@ -1,4 +1,5 @@
 import { Monitor, Smartphone, Tablet, Globe } from "lucide-react";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { query } from "@/lib/db/pg";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -35,38 +36,38 @@ function formatKathmanduTimestamp(iso: string): string {
   }
 }
 
-export default async function AdminVisitorsPage() {
-  const [logsRes, statsRes] = await Promise.all([
-    query<VisitorRow>(
+async function loadVisitors(): Promise<VisitorRow[]> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data, error } = await sb
+      .from("visitor_logs")
+      .select("id, path, ip_address, device_type, device_name, browser, os, city, country, referrer, created_at")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (!error && data) return data as VisitorRow[];
+  }
+  try {
+    const res = await query<VisitorRow>(
       `SELECT id, path, ip_address, device_type, device_name, browser, os, city, country, referrer, created_at
        FROM visitor_logs
        ORDER BY created_at DESC
        LIMIT 200`
-    ),
-    query<{
-      total_visits: number;
-      unique_ips: number;
-      mobile_visits: number;
-      tablet_visits: number;
-      desktop_visits: number;
-    }>(
-      `SELECT
-        COUNT(*)::int AS total_visits,
-        COUNT(DISTINCT ip_address)::int AS unique_ips,
-        COUNT(*) FILTER (WHERE device_type = 'Mobile')::int AS mobile_visits,
-        COUNT(*) FILTER (WHERE device_type = 'Tablet')::int AS tablet_visits,
-        COUNT(*) FILTER (WHERE device_type = 'Desktop')::int AS desktop_visits
-       FROM visitor_logs`
-    ),
-  ]);
+    );
+    return res.rows;
+  } catch {
+    return [];
+  }
+}
 
-  const logs = logsRes.rows;
-  const stats = statsRes.rows[0] || {
-    total_visits: 0,
-    unique_ips: 0,
-    mobile_visits: 0,
-    tablet_visits: 0,
-    desktop_visits: 0,
+export default async function AdminVisitorsPage() {
+  const logs = await loadVisitors();
+
+  const stats = {
+    total_visits: logs.length,
+    unique_ips: new Set(logs.map((l) => l.ip_address)).size,
+    mobile_visits: logs.filter((l) => l.device_type === "Mobile").length,
+    tablet_visits: logs.filter((l) => l.device_type === "Tablet").length,
+    desktop_visits: logs.filter((l) => l.device_type === "Desktop").length,
   };
 
   const kpis = [
