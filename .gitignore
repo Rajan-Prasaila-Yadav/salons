@@ -1,0 +1,48 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+/coverage
+
+# misc / OS
+.DS_Store
+Thumbs.db
+*.pem
+*.log
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# environment variables & secrets (NEVER commit)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env.*.local
+!.env.example
+
+# local fallback data & temp scripts
+/data/
+scripts/_*_tmp.*
+
+# IDE / editors
+.vscode/
+.idea/
+
+# vercel / deployment
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 68" fill="none" role="img" aria-label="Brand Logo Mark">
+  <!-- Left Navy Loop -->
+  <path
+    d="M52 24 L42 14 C33.5 5.5 19.5 5.5 11 14 C2.5 22.5 2.5 36.5 11 45 L19 53 C27.5 61.5 41.5 61.5 50 53 L64 39"
+    stroke="#14213D"
+    stroke-width="11"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Right Orange Loop -->
+  <path
+    d="M68 44 L78 54 C86.5 62.5 100.5 62.5 109 54 C117.5 45.5 117.5 31.5 109 23 L101 15 C92.5 6.5 78.5 6.5 70 15 L56 29"
+    stroke="#F77F00"
+    stroke-width="11"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Interlock Over-weave (Navy crosses over Orange on bottom-center) -->
+  <path
+    d="M50 53 L64 39"
+    stroke="#14213D"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+  <!-- Interlock Over-weave (Orange crosses over Navy on top-center) -->
+  <path
+    d="M60 25 L70 15"
+    stroke="#F77F00"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+</svg>
