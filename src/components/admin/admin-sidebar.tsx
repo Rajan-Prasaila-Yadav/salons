@@ -9,6 +9,7 @@ import {
   Store,
   Scissors,
   Users,
+  Activity,
   Settings,
   LogOut,
   Menu,
@@ -23,6 +24,7 @@ const LINKS = [
   { href: "/admin/salons", label: "Salons", icon: Store },
   { href: "/admin/services", label: "Services", icon: Scissors },
   { href: "/admin/customers", label: "Customers", icon: Users },
+  { href: "/admin/visitors", label: "Visitors", icon: Activity },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ];
 

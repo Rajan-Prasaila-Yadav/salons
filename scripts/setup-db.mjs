@@ -37,18 +37,24 @@ async function main() {
   const client = await pool.connect();
   try {
     console.log("Connected to PostgreSQL.");
-    const migrationSql = fs.readFileSync(
-      path.join(process.cwd(), "supabase/migrations/0001_initial_schema.sql"),
-      "utf8"
-    );
+    const migrationFiles = fs
+      .readdirSync(path.join(process.cwd(), "supabase/migrations"))
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
     const seedSql = fs.readFileSync(
       path.join(process.cwd(), "supabase/seed.sql"),
       "utf8"
     );
 
-    console.log("Applying migration 0001_initial_schema.sql...");
-    await client.query(migrationSql);
-    console.log("Migration applied successfully.");
+    for (const file of migrationFiles) {
+      console.log(`Applying migration ${file}...`);
+      const sql = fs.readFileSync(
+        path.join(process.cwd(), "supabase/migrations", file),
+        "utf8"
+      );
+      await client.query(sql);
+    }
+    console.log("All migrations applied successfully.");
 
     console.log("Applying seed.sql...");
     await client.query(seedSql);
