@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isPostgresConfigured, query } from "@/lib/db/pg";
 
 const loginSchema = z.object({
@@ -39,7 +40,36 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!isPostgresConfigured()) {
+    let adminRow: { email: string; full_name: string } | null = null;
+    const sbAdmin = getSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data: row } = await sbAdmin
+        .from("admin_users")
+        .select("id, email, full_name")
+        .ilike("email", data.user.email)
+        .eq("role", "super_admin")
+        .eq("is_active", true)
+        .maybeSingle();
+      if (row) {
+        adminRow = {
+          email: String(row.email),
+          full_name: String(row.full_name),
+        };
+      }
+    } else if (isPostgresConfigured()) {
+      const adminCheck = await query(
+        `SELECT id, email, full_name FROM admin_users
+         WHERE LOWER(email) = $1 AND role = 'super_admin' AND is_active = TRUE
+         LIMIT 1`,
+        [data.user.email.toLowerCase()]
+      );
+      if (adminCheck.rowCount && adminCheck.rows[0]) {
+        adminRow = {
+          email: String(adminCheck.rows[0].email),
+          full_name: String(adminCheck.rows[0].full_name),
+        };
+      }
+    } else {
       await supabase.auth.signOut();
       return NextResponse.json(
         { error: "Database connection is not configured." },
@@ -47,14 +77,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const adminCheck = await query(
-      `SELECT id, email, full_name FROM admin_users
-       WHERE LOWER(email) = $1 AND role = 'super_admin' AND is_active = TRUE
-       LIMIT 1`,
-      [data.user.email.toLowerCase()]
-    );
-
-    if (adminCheck.rowCount === 0) {
+    if (!adminRow) {
       await supabase.auth.signOut();
       return NextResponse.json(
         { error: "This account is not authorized as a Super Admin." },
@@ -63,10 +86,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({
-      admin: {
-        email: adminCheck.rows[0].email,
-        full_name: adminCheck.rows[0].full_name,
-      },
+      admin: adminRow,
     });
   } catch (err) {
     console.error("POST /api/admin/auth/login error:", err);

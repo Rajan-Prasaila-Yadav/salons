@@ -22,6 +22,10 @@ import {
 } from "../utils";
 import { getPool, isPostgresConfigured, query } from "./pg";
 import { readLocalDb, writeLocalDb } from "./local-store";
+import {
+  getSupabaseAdminClient,
+  getSupabasePublicServerClient,
+} from "../supabase/admin";
 
 export type StorageMode = "postgres" | "local_demo";
 
@@ -84,11 +88,24 @@ function mapSettingsRow(row: Record<string, unknown>): Settings {
 
 export async function getSettings(): Promise<Settings> {
   if (await canUsePostgres()) {
-    const res = await query("SELECT * FROM settings WHERE id = 1 LIMIT 1");
-    if (res.rowCount && res.rows[0]) {
-      return mapSettingsRow(res.rows[0]);
+    try {
+      const res = await query("SELECT * FROM settings WHERE id = 1 LIMIT 1");
+      if (res.rowCount && res.rows[0]) {
+        return mapSettingsRow(res.rows[0]);
+      }
+      return { ...DEFAULT_SETTINGS };
+    } catch {
+      // fall through to Supabase HTTPS
     }
-    return { ...DEFAULT_SETTINGS };
+  }
+  const sb = getSupabaseAdminClient() || getSupabasePublicServerClient();
+  if (sb) {
+    try {
+      const { data } = await sb.from("settings").select("*").eq("id", 1).maybeSingle();
+      if (data) return mapSettingsRow(data as Record<string, unknown>);
+    } catch {
+      // fall through
+    }
   }
   return readLocalDb().settings;
 }
@@ -238,30 +255,100 @@ export async function listPublicSalons(filters?: {
       services: bySalon.get(r.id) || [],
     }));
   } else {
-    const db = readLocalDb();
-    salons = db.salons
-      .filter((s) => s.is_active)
-      .map((s) => {
-        const offered = db.salon_services
-          .filter((ss) => ss.salon_id === s.id && ss.is_active)
-          .map((ss) => {
-            const sv = db.services.find((x) => x.id === ss.service_id);
+    const sb = getSupabaseAdminClient() || getSupabasePublicServerClient();
+    if (sb) {
+      try {
+        const [{ data: sRows }, { data: ssRows }, { data: svRows }] =
+          await Promise.all([
+            sb
+              .from("salons")
+              .select("*")
+              .eq("is_active", true)
+              .order("sort_order", { ascending: true }),
+            sb.from("salon_services").select("*").eq("is_active", true),
+            sb.from("services").select("*").eq("is_active", true),
+          ]);
+        if (sRows && sRows.length > 0) {
+          const svMap = new Map<string, Record<string, unknown>>();
+          for (const sv of svRows || []) {
+            svMap.set(String(sv.id), sv as Record<string, unknown>);
+          }
+          salons = sRows.map((s) => {
+            const offered = (ssRows || [])
+              .filter((ss) => ss.salon_id === s.id)
+              .map((ss) => {
+                const sv = svMap.get(String(ss.service_id));
+                return {
+                  id: String(ss.id),
+                  salon_id: String(ss.salon_id),
+                  service_id: String(ss.service_id),
+                  service_name: String(sv?.name ?? "Service"),
+                  service_slug: String(sv?.slug ?? ""),
+                  service_category: String(sv?.category ?? ""),
+                  price_npr: Number(ss.price_npr),
+                  duration_minutes: Number(ss.duration_minutes),
+                  is_price_verified: Boolean(ss.is_price_verified),
+                  is_duration_verified: Boolean(ss.is_duration_verified),
+                  is_sample: Boolean(ss.is_sample),
+                  notes: (ss.notes as string | null) ?? null,
+                  is_active: Boolean(ss.is_active),
+                };
+              });
+            const prices = offered.map((o) => o.price_npr);
             return {
-              ...ss,
-              service_name: sv?.name ?? "Service",
-              service_slug: sv?.slug ?? "",
-              service_category: sv?.category ?? "",
+              id: String(s.id),
+              slug: String(s.slug),
+              name: String(s.name),
+              area: String(s.area),
+              address: String(s.address),
+              description: String(s.description || ""),
+              image_url: String(s.image_url || "/images/salon-clippers.jpg"),
+              opening_hours: (s.opening_hours as string | null) ?? null,
+              working_hours_verified: Boolean(s.working_hours_verified),
+              source_url: (s.source_url as string | null) ?? null,
+              is_demo: Boolean(s.is_demo),
+              demo_note: (s.demo_note as string | null) ?? null,
+              supports_salon_visit: Boolean(s.supports_salon_visit),
+              supports_home_service: Boolean(s.supports_home_service),
+              is_active: Boolean(s.is_active),
+              is_featured: Boolean(s.is_featured),
+              sort_order: Number(s.sort_order ?? 0),
+              starting_price_npr: prices.length ? Math.min(...prices) : null,
+              services_count: offered.length,
+              services: offered,
             };
           });
-        const prices = offered.map((o) => o.price_npr);
-        return {
-          ...s,
-          starting_price_npr: prices.length ? Math.min(...prices) : null,
-          services_count: offered.length,
-          services: offered,
-        };
-      })
-      .sort((a, b) => a.sort_order - b.sort_order);
+        }
+      } catch {
+        // fall through to read-only-safe local store
+      }
+    }
+    if (salons.length === 0) {
+      const db = readLocalDb();
+      salons = db.salons
+        .filter((s) => s.is_active)
+        .map((s) => {
+          const offered = db.salon_services
+            .filter((ss) => ss.salon_id === s.id && ss.is_active)
+            .map((ss) => {
+              const sv = db.services.find((x) => x.id === ss.service_id);
+              return {
+                ...ss,
+                service_name: sv?.name ?? "Service",
+                service_slug: sv?.slug ?? "",
+                service_category: sv?.category ?? "",
+              };
+            });
+          const prices = offered.map((o) => o.price_npr);
+          return {
+            ...s,
+            starting_price_npr: prices.length ? Math.min(...prices) : null,
+            services_count: offered.length,
+            services: offered,
+          };
+        })
+        .sort((a, b) => a.sort_order - b.sort_order);
+    }
   }
 
   if (filters?.featuredOnly) {
@@ -335,6 +422,43 @@ export async function listPublicServices(popularOnly = false): Promise<Service[]
           ? Number(r.any_min_price)
           : null,
     }));
+  }
+  const sb = getSupabaseAdminClient() || getSupabasePublicServerClient();
+  if (sb) {
+    try {
+      let q = sb
+        .from("services")
+        .select("*")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true });
+      if (popularOnly) q = q.eq("is_popular", true);
+      const [{ data: svRows }, { data: ssRows }] = await Promise.all([
+        q,
+        sb.from("salon_services").select("service_id, price_npr").eq("is_active", true),
+      ]);
+      if (svRows && svRows.length > 0) {
+        return svRows.map((sv) => {
+          const prices = (ssRows || [])
+            .filter((ss) => ss.service_id === sv.id)
+            .map((ss) => Number(ss.price_npr));
+          return {
+            id: String(sv.id),
+            slug: String(sv.slug),
+            name: String(sv.name),
+            category: String(sv.category),
+            description: String(sv.description || ""),
+            image_url: String(sv.image_url || "/images/service-haircut.jpg"),
+            default_duration_minutes: Number(sv.default_duration_minutes || 30),
+            is_popular: Boolean(sv.is_popular),
+            is_active: Boolean(sv.is_active),
+            sort_order: Number(sv.sort_order ?? 0),
+            starting_price_npr: prices.length ? Math.min(...prices) : null,
+          };
+        });
+      }
+    } catch {
+      // fall through
+    }
   }
   const db = readLocalDb();
   return db.services

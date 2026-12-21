@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "./supabase/server";
+import { getSupabaseAdminClient } from "./supabase/admin";
 import { isPostgresConfigured, query } from "./db/pg";
 
 export interface AdminSession {
@@ -27,6 +28,26 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     }
 
     const email = user.email.toLowerCase();
+
+    // Check admin_users over Supabase HTTPS first (reliable on Vercel IPv4)
+    const sbAdmin = getSupabaseAdminClient();
+    if (sbAdmin) {
+      const { data } = await sbAdmin
+        .from("admin_users")
+        .select("email, full_name, role, is_active")
+        .ilike("email", email)
+        .eq("role", "super_admin")
+        .eq("is_active", true)
+        .maybeSingle();
+      if (data) {
+        return {
+          email: String(data.email),
+          fullName: String(data.full_name),
+          authUserId: user.id,
+        };
+      }
+      return null;
+    }
 
     if (!isPostgresConfigured()) {
       return null;

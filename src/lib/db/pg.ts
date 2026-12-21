@@ -19,7 +19,7 @@ export function getPool(): Pool {
       ssl: { rejectUnauthorized: false },
       max: 8,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 8000,
+      connectionTimeoutMillis: 3000,
     });
   }
   return global.__connectPgPool;

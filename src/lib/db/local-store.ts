@@ -195,28 +195,38 @@ function buildInitialData(): LocalDbSchema {
   };
 }
 
+let memoryFallbackDb: LocalDbSchema | null = null;
+
 export function readLocalDb(): LocalDbSchema {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(DB_FILE)) {
-    const seed = buildInitialData();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), "utf8");
-    return seed;
-  }
+  if (memoryFallbackDb) return memoryFallbackDb;
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(DB_FILE)) {
+      const seed = buildInitialData();
+      fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), "utf8");
+      return seed;
+    }
     const raw = fs.readFileSync(DB_FILE, "utf8");
     return JSON.parse(raw) as LocalDbSchema;
   } catch {
-    const seed = buildInitialData();
-    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), "utf8");
-    return seed;
+    // Vercel serverless has a read-only filesystem — fall back safely to in-memory seed
+    if (!memoryFallbackDb) {
+      memoryFallbackDb = buildInitialData();
+    }
+    return memoryFallbackDb;
   }
 }
 
 export function writeLocalDb(data: LocalDbSchema): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  memoryFallbackDb = data;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf8");
+  } catch {
+    // Ignore read-only filesystem error on serverless
   }
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), "utf8");
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { parseVisitorRequest } from "@/lib/device";
 import { isPostgresConfigured, query } from "@/lib/db/pg";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -29,23 +30,45 @@ export async function POST(request: Request) {
 
     const info = parseVisitorRequest(request.headers);
 
-    await query(
-      `INSERT INTO visitor_logs (
-        path, ip_address, device_type, device_name, browser, os, user_agent, city, country, referrer
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [
-        path,
-        info.ip_address,
-        info.device_type,
-        info.device_name,
-        info.browser,
-        info.os,
-        info.user_agent,
-        info.city,
-        info.country,
-        referrer,
-      ]
-    );
+    const row = {
+      path,
+      ip_address: info.ip_address,
+      device_type: info.device_type,
+      device_name: info.device_name,
+      browser: info.browser,
+      os: info.os,
+      user_agent: info.user_agent,
+      city: info.city,
+      country: info.country,
+      referrer,
+    };
+
+    // Try Supabase HTTPS first (reliable on Vercel IPv4 serverless)
+    const sb = getSupabaseAdminClient();
+    if (sb) {
+      const { error } = await sb.from("visitor_logs").insert(row);
+      if (!error) return NextResponse.json({ ok: true });
+    }
+
+    if (isPostgresConfigured()) {
+      await query(
+        `INSERT INTO visitor_logs (
+          path, ip_address, device_type, device_name, browser, os, user_agent, city, country, referrer
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          row.path,
+          row.ip_address,
+          row.device_type,
+          row.device_name,
+          row.browser,
+          row.os,
+          row.user_agent,
+          row.city,
+          row.country,
+          row.referrer,
+        ]
+      );
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {
