@@ -114,6 +114,45 @@ export async function updateSettings(
   patch: Partial<Settings>,
   adminEmail: string
 ): Promise<Settings> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const current = await getSettings();
+    const merged: Settings = { ...current, ...patch, id: 1 };
+    const { data, error } = await sb
+      .from("settings")
+      .upsert(
+        {
+          id: 1,
+          site_name: merged.site_name,
+          tagline: merged.tagline,
+          logo_url: merged.logo_url,
+          contact_email: merged.contact_email,
+          contact_phone: merged.contact_phone,
+          contact_address: merged.contact_address,
+          home_service_travel_fee_npr: merged.home_service_travel_fee_npr,
+          allowed_areas: merged.allowed_areas,
+          booking_interval_minutes: merged.booking_interval_minutes,
+          max_advance_days: merged.max_advance_days,
+          working_hours_start: merged.working_hours_start,
+          working_hours_end: merged.working_hours_end,
+          hero_heading: merged.hero_heading,
+          hero_subheading: merged.hero_subheading,
+          terms_content: merged.terms_content,
+          privacy_content: merged.privacy_content,
+          demo_mode: merged.demo_mode,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      )
+      .select("*")
+      .single();
+    if (error) throw error;
+    await logActivity(adminEmail, "update_settings", "settings", "1", {
+      fields: Object.keys(patch),
+    });
+    return mapSettingsRow(data as Record<string, unknown>);
+  }
+
   if (await canUsePostgres()) {
     const current = await getSettings();
     const merged: Settings = {
@@ -503,6 +542,194 @@ export async function createBooking(
 
   const uniqueServiceIds = Array.from(new Set(input.service_ids));
 
+  // Prefer Supabase HTTPS (reliable on Vercel IPv4 serverless)
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data: salon, error: sErr } = await sb
+      .from("salons")
+      .select("*")
+      .eq("id", input.salon_id)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (sErr) throw sErr;
+    if (!salon) {
+      throw new Error("Selected salon is no longer available.");
+    }
+    if (input.service_mode === "home_service" && !salon.supports_home_service) {
+      throw new Error("Home service is not available for the selected salon.");
+    }
+    if (input.service_mode === "salon_visit" && !salon.supports_salon_visit) {
+      throw new Error("Salon visit is not available for the selected salon.");
+    }
+
+    const [{ data: ssAll, error: ssErr }, { data: svAll, error: svErr }] =
+      await Promise.all([
+        sb
+          .from("salon_services")
+          .select("id, service_id, price_npr, duration_minutes, is_active")
+          .eq("salon_id", input.salon_id)
+          .eq("is_active", true),
+        sb.from("services").select("id, name, is_active").eq("is_active", true),
+      ]);
+    if (ssErr) throw ssErr;
+    if (svErr) throw svErr;
+
+    const svMap = new Map((svAll || []).map((sv) => [String(sv.id), sv]));
+    const matched = (ssAll || []).filter(
+      (ss) =>
+        svMap.has(String(ss.service_id)) &&
+        (uniqueServiceIds.includes(String(ss.id)) ||
+          uniqueServiceIds.includes(String(ss.service_id)))
+    );
+    if (matched.length === 0) {
+      throw new Error("Please select at least one valid service offered by this salon.");
+    }
+
+    const unitSum = matched.reduce((acc, r) => acc + Number(r.price_npr), 0);
+    const serviceSubtotal = unitSum * input.customer_count;
+    const travelFee =
+      input.service_mode === "home_service"
+        ? Number(settings.home_service_travel_fee_npr || 0)
+        : 0;
+    const totalPrice = serviceSubtotal + travelFee;
+
+    // Duplicate protection (same mobile, salon, date, time, total within 60s)
+    const { data: existingCust } = await sb
+      .from("customers")
+      .select("id")
+      .eq("mobile_number", input.mobile_number)
+      .maybeSingle();
+    if (existingCust) {
+      const sixtyAgo = new Date(Date.now() - 60_000).toISOString();
+      const { data: dup } = await sb
+        .from("bookings")
+        .select("id")
+        .eq("customer_id", existingCust.id)
+        .eq("salon_id", input.salon_id)
+        .eq("preferred_date", input.preferred_date)
+        .eq("preferred_time", input.preferred_time)
+        .eq("total_price_npr", totalPrice)
+        .gt("created_at", sixtyAgo)
+        .limit(1);
+      if (dup && dup.length > 0) {
+        throw new Error(
+          "A matching booking request was just submitted. Please wait a moment before submitting again."
+        );
+      }
+    }
+
+    const { data: customer, error: cErr } = await sb
+      .from("customers")
+      .upsert(
+        {
+          full_name: input.full_name,
+          mobile_number: input.mobile_number,
+          email: input.email,
+          district: input.district,
+          municipality: input.municipality,
+          ward_number: input.ward_number,
+          area_tole: input.area_tole,
+          complete_address: input.complete_address,
+          alternative_phone: input.alternative_phone || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "mobile_number" }
+      )
+      .select("*")
+      .single();
+    if (cErr) throw cErr;
+
+    const refCode = generateReferenceCode();
+    const { data: bRow, error: bErr } = await sb
+      .from("bookings")
+      .insert({
+        reference_code: refCode,
+        customer_id: customer.id,
+        salon_id: salon.id,
+        service_mode: input.service_mode,
+        preferred_date: input.preferred_date,
+        preferred_time: input.preferred_time,
+        customer_count: input.customer_count,
+        district: input.district,
+        municipality: input.municipality,
+        ward_number: input.ward_number,
+        area_tole: input.area_tole,
+        complete_address: input.complete_address,
+        nearby_landmark: input.nearby_landmark || null,
+        alternative_phone: input.alternative_phone || null,
+        special_instructions: input.special_instructions || null,
+        service_subtotal_npr: serviceSubtotal,
+        travel_fee_npr: travelFee,
+        total_price_npr: totalPrice,
+        payment_method: "cash_after_service",
+        payment_status: "unpaid",
+        status: "pending",
+        is_demo: Boolean(settings.demo_mode),
+        agreed_terms: true,
+        agreed_privacy: true,
+      })
+      .select("*")
+      .single();
+    if (bErr) throw bErr;
+
+    const itemRows = matched.map((r) => ({
+      booking_id: bRow.id,
+      salon_service_id: r.id,
+      service_id: r.service_id,
+      service_name: String(svMap.get(String(r.service_id))?.name ?? "Service"),
+      unit_price_npr: Number(r.price_npr),
+      duration_minutes: Number(r.duration_minutes),
+      quantity: input.customer_count,
+    }));
+    const { data: insertedItems, error: iErr } = await sb
+      .from("booking_items")
+      .insert(itemRows)
+      .select("*");
+    if (iErr) throw iErr;
+
+    return {
+      storage_mode: "postgres",
+      booking: {
+        id: String(bRow.id),
+        reference_code: String(bRow.reference_code),
+        customer_id: String(customer.id),
+        salon_id: String(salon.id),
+        salon_name: String(salon.name),
+        salon_area: String(salon.area),
+        service_mode: bRow.service_mode,
+        preferred_date: String(bRow.preferred_date).slice(0, 10),
+        preferred_time: String(bRow.preferred_time),
+        customer_count: Number(bRow.customer_count),
+        district: String(bRow.district),
+        municipality: String(bRow.municipality),
+        ward_number: String(bRow.ward_number),
+        area_tole: String(bRow.area_tole),
+        complete_address: String(bRow.complete_address),
+        nearby_landmark: bRow.nearby_landmark ? String(bRow.nearby_landmark) : null,
+        alternative_phone: bRow.alternative_phone ? String(bRow.alternative_phone) : null,
+        special_instructions: bRow.special_instructions ? String(bRow.special_instructions) : null,
+        service_subtotal_npr: Number(bRow.service_subtotal_npr),
+        travel_fee_npr: Number(bRow.travel_fee_npr),
+        total_price_npr: Number(bRow.total_price_npr),
+        payment_method: "cash_after_service",
+        payment_status: "unpaid",
+        status: "pending",
+        is_demo: Boolean(bRow.is_demo),
+        items: (insertedItems || []).map((it) => ({
+          id: String(it.id),
+          booking_id: String(bRow.id),
+          salon_service_id: it.salon_service_id ? String(it.salon_service_id) : null,
+          service_id: it.service_id ? String(it.service_id) : null,
+          service_name: String(it.service_name),
+          unit_price_npr: Number(it.unit_price_npr),
+          duration_minutes: Number(it.duration_minutes),
+          quantity: Number(it.quantity),
+        })),
+        created_at: String(bRow.created_at),
+      },
+    };
+  }
+
   if (await canUsePostgres()) {
     const client = await getPool().connect();
     try {
@@ -834,6 +1061,18 @@ export async function createContactMessage(input: {
   message: string;
 }): Promise<void> {
   const settings = await getSettings();
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { error } = await sb.from("contact_messages").insert({
+      name: input.name,
+      email: input.email,
+      phone: input.phone || null,
+      message: input.message,
+      is_demo: settings.demo_mode,
+    });
+    if (error) throw error;
+    return;
+  }
   if (await canUsePostgres()) {
     await query(
       `INSERT INTO contact_messages (name, email, phone, message, is_demo)
@@ -862,6 +1101,17 @@ export async function logActivity(
   entityId: string | null,
   details: Record<string, unknown> = {}
 ): Promise<void> {
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    await sb.from("activity_logs").insert({
+      admin_email: adminEmail,
+      action,
+      entity_type: entityType,
+      entity_id: entityId,
+      details,
+    });
+    return;
+  }
   if (await canUsePostgres()) {
     await query(
       `INSERT INTO activity_logs (admin_email, action, entity_type, entity_id, details)
@@ -1043,6 +1293,26 @@ export async function updateAdminBooking(
   },
   adminEmail: string
 ): Promise<Booking | null> {
+  const cleanPatch = Object.fromEntries(
+    Object.entries(patch).filter(([, v]) => v !== undefined)
+  );
+  if (Object.keys(cleanPatch).length === 0) return null;
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data, error } = await sb
+      .from("bookings")
+      .update({ ...cleanPatch, updated_at: new Date().toISOString() })
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    await logActivity(adminEmail, "update_booking", "booking", id, cleanPatch);
+    const all = await listAdminBookings();
+    return all.find((b) => b.id === id) || null;
+  }
+
   const fields: string[] = [];
   const values: unknown[] = [];
   let idx = 1;
@@ -1228,6 +1498,37 @@ export async function createAdminSalon(
 ): Promise<Salon> {
   const baseSlug = slugify(data.name) || "salon";
   const slug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const sb = getSupabaseAdminClient();
+  if (sb) {
+    const { data: created, error } = await sb
+      .from("salons")
+      .insert({
+        slug,
+        name: data.name,
+        area: data.area,
+        address: data.address,
+        description: data.description,
+        image_url: data.image_url,
+        opening_hours: data.opening_hours || null,
+        working_hours_verified: data.working_hours_verified,
+        source_url: data.source_url || null,
+        is_demo: data.is_demo,
+        demo_note: data.demo_note || null,
+        supports_salon_visit: data.supports_salon_visit,
+        supports_home_service: data.supports_home_service,
+        is_active: data.is_active,
+        is_featured: data.is_featured,
+      })
+      .select("*")
+      .single();
+    if (error) throw error;
+    await logActivity(adminEmail, "create_salon", "salon", String(created.id), {
+      name: data.name,
+    });
+    return created as Salon;
+  }
+
   const res = await query(
     `INSERT INTO salons (
       slug, name, area, address, description, image_url, opening_hours,

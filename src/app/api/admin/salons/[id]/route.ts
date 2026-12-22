@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/auth";
 import { logActivity } from "@/lib/db";
+import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { query } from "@/lib/db/pg";
 import { salonUpsertSchema } from "@/lib/validation";
 
@@ -23,13 +24,32 @@ export async function PATCH(
       );
     }
 
-    const entries = Object.entries(parsed.data).filter(
-      ([, v]) => v !== undefined
+    const patch = Object.fromEntries(
+      Object.entries(parsed.data).filter(([, v]) => v !== undefined)
     );
-    if (entries.length === 0) {
+    if (Object.keys(patch).length === 0) {
       return NextResponse.json({ error: "No fields provided." }, { status: 400 });
     }
 
+    const sb = getSupabaseAdminClient();
+    if (sb) {
+      const { data, error } = await sb
+        .from("salons")
+        .update({ ...patch, updated_at: new Date().toISOString() })
+        .eq("id", id)
+        .select("*")
+        .maybeSingle();
+      if (error) {
+        throw error;
+      }
+      if (!data) {
+        return NextResponse.json({ error: "Salon not found." }, { status: 404 });
+      }
+      await logActivity(session.email, "update_salon", "salon", id, patch);
+      return NextResponse.json({ salon: data });
+    }
+
+    const entries = Object.entries(patch);
     const setClauses = entries.map(([k], i) => `${k} = $${i + 1}`);
     const values = entries.map(([, v]) => v);
     values.push(id);
@@ -42,7 +62,7 @@ export async function PATCH(
     if (res.rowCount === 0) {
       return NextResponse.json({ error: "Salon not found." }, { status: 404 });
     }
-    await logActivity(session.email, "update_salon", "salon", id, parsed.data);
+    await logActivity(session.email, "update_salon", "salon", id, patch);
     return NextResponse.json({ salon: res.rows[0] });
   } catch (err) {
     console.error("PATCH /api/admin/salons/[id] error:", err);
@@ -61,7 +81,22 @@ export async function DELETE(
   if (errorResponse) return errorResponse;
   try {
     const { id } = await context.params;
-    // Soft deactivate so historical bookings stay intact
+    const sb = getSupabaseAdminClient();
+    if (sb) {
+      const { data, error } = await sb
+        .from("salons")
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq("id", id)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) {
+        return NextResponse.json({ error: "Salon not found." }, { status: 404 });
+      }
+      await logActivity(session.email, "deactivate_salon", "salon", id, {});
+      return NextResponse.json({ ok: true });
+    }
+
     const res = await query(
       `UPDATE salons SET is_active = FALSE, updated_at = NOW() WHERE id = $1 RETURNING id`,
       [id]
